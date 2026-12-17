@@ -33,7 +33,23 @@ class helper
     /** Previous pepper, only used to migrate existing hashes on login. */
     private static ?string $legacyPepper = null;
     public const MIN_PEPPER_LENGTH = 32;
-    public static $forgotPasswordLink = WEB_PATH . "/forgotPassword.php?token=";
+    /**
+     * Path of the reset page, relative to WEB_PATH. WEB_PATH is added when a
+     * link is built (passwordResetUrl()), not here: a default that used the
+     * constant made every use of this class's static properties fail until
+     * WEB_PATH was defined, which broke step 3 of the setup wizard.
+     */
+    public static $forgotPasswordLink = "/forgotPassword.php?token=";
+    /**
+     * Canonical origin of the site ("https://research.example.edu"), used for
+     * links in emails. Comes from APP_BASE_URL or [site] baseUrl in conf.ini,
+     * never from the incoming request.
+     */
+    private static ?string $baseUrl = null;
+    /** Whether X-Forwarded-For is set by a proxy we control. See clientIp(). */
+    private static bool $trustProxy = false;
+    /** @var callable|null replaces mail() in tests */
+    public static $mailer = null;
 
     /**
      * Hash of the default admin@admin.com password that older versions of
@@ -75,6 +91,106 @@ class helper
         $pepper = getenv('APP_PEPPER') ?: ($ini['security']['pepper'] ?? null);
         $legacy = getenv('APP_LEGACY_PEPPER') ?: ($ini['security']['legacyPepper'] ?? null);
         self::setPepper($pepper === null ? null : (string)$pepper, $legacy === null ? null : (string)$legacy);
+        self::setBaseUrl((string)(getenv('APP_BASE_URL') ?: ($ini['site']['baseUrl'] ?? '')));
+        $trustProxy = getenv('APP_TRUST_PROXY');
+        self::setTrustProxy(($trustProxy !== false && $trustProxy !== '') ? $trustProxy : ($ini['security']['trustProxy'] ?? false));
+    }
+
+    /**
+     * Escape a value for HTML text or a quoted attribute.
+     */
+    public static function e(mixed $value): string
+    {
+        return htmlspecialchars((string)($value ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    /**
+     * Whether a boolean column is set. MySQL/SQLite return 1 or '1' and
+     * PostgreSQL returns true; anything else (0, false, null) is "off".
+     */
+    public static function flag(mixed $value): bool
+    {
+        return in_array($value, [true, 1, '1', 't', 'true'], true);
+    }
+
+    /**
+     * Reduce a URL to its origin ("https://host[:port]"), or null if it is
+     * not a usable http(s) address. A bare host name is taken as https.
+     */
+    public static function normalizeBaseUrl(?string $url): ?string
+    {
+        $url = trim((string)$url);
+        if ($url === '' || preg_match('/[\x00-\x20\x7f]/', $url)) {
+            return null;
+        }
+        if (!preg_match('#^[a-z][a-z0-9+.-]*://#i', $url)) {
+            $url = 'https://' . $url;
+        }
+        $parts = parse_url($url);
+        if ($parts === false || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            return null;
+        }
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower($parts['host']);
+        if (!in_array($scheme, ['http', 'https'], true) || !preg_match('/^([a-z0-9.-]+|\[[0-9a-f:.]+\])$/', $host)) {
+            return null;
+        }
+        return $scheme . '://' . $host . (isset($parts['port']) ? ':' . (int)$parts['port'] : '');
+    }
+
+    public static function setBaseUrl(?string $url): void
+    {
+        self::$baseUrl = self::normalizeBaseUrl($url);
+    }
+
+    /** Configured site origin, or null if none has been set. */
+    public static function baseUrl(): ?string
+    {
+        return self::$baseUrl;
+    }
+
+    public static function setTrustProxy(mixed $trust): void
+    {
+        self::$trustProxy = filter_var($trust, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Address of the client, for rate limiting.
+     *
+     * X-Forwarded-For is only believed when the site is known to sit behind a
+     * proxy that sets it (APP_TRUST_PROXY / [security] trustProxy), and then
+     * only its last entry, which is the one that proxy added. Otherwise any
+     * visitor could pick their own address by sending the header.
+     */
+    public static function clientIp(): string
+    {
+        if (self::$trustProxy) {
+            $hops = array_filter(array_map('trim', explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''))));
+            $nearest = end($hops);
+            if ($nearest !== false && filter_var($nearest, FILTER_VALIDATE_IP)) {
+                return $nearest;
+            }
+        }
+        $remote = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : 'unknown';
+    }
+
+    /**
+     * Link emailed to a user to set or reset their password.
+     *
+     * Built from the configured site address. It is never taken from
+     * SERVER_NAME or the Host header: on many servers those echo whatever the
+     * client sent, which would let an attacker have the victim's reset link
+     * point at a host the attacker controls.
+     */
+    public static function passwordResetUrl(string $token): string
+    {
+        if (self::$baseUrl === null) {
+            throw new \RuntimeException(
+                'The site address is not configured, so password emails cannot be sent. Set [site] baseUrl in conf.ini (Configuration > edit) or the APP_BASE_URL environment variable.'
+            );
+        }
+        return self::$baseUrl . (defined('WEB_PATH') ? WEB_PATH : '') . self::$forgotPasswordLink . rawurlencode($token);
     }
 
     public static function generatePepper(): string
@@ -187,6 +303,9 @@ class helper
             'includesdir'=>array(
                 'includesdir'=>$array['includesdir'],
             ),
+            'site'=>array(
+                'baseUrl'=>self::normalizeBaseUrl($array['baseUrl'] ?? null) ?? '',
+            ),
             'security'=>array(
                 'pepper'=>$array['pepper'] ?? self::generatePepper(),
             ),
@@ -194,52 +313,71 @@ class helper
         if (!empty($array['legacyPepper'])) {
             $inifile['security']['legacyPepper'] = $array['legacyPepper'];
         }
+        if (!empty($array['trustProxy'])) {
+            $inifile['security']['trustProxy'] = 1;
+        }
         return $inifile;
     }
 
     public static function hydrateHTML($HTML, $part, $array) {
         $headerVars=$array[$part];
         if ($part === 'footer') {
-            $resourceLinks=self::prepareResourceLinks($array['footer']['resourceLink']);
+            $resourceLinks=self::prepareResourceLinks($array['footer']['resourceLink'] ?? []);
             $updatedHeader=str_replace('MYRESOURCELINKS', $resourceLinks, $HTML);
             unset($headerVars['resourceLink']);
-            $updatedHeader= str_replace(array_keys($headerVars), array_values($headerVars), $updatedHeader);
+            $updatedHeader= str_replace(array_keys($headerVars), self::escapeAll($headerVars), $updatedHeader);
         } else {
             $keys=array_map('strtoupper', array_keys($headerVars));
-            $updatedHeader = str_replace($keys, array_values($headerVars), $HTML);
+            $updatedHeader = str_replace($keys, self::escapeAll($headerVars), $HTML);
         }
         return $updatedHeader;
     }
 
-    private static function prepareResourceLinks($array) {
-        $links = [];
-        foreach ($array as $value) {
+    /**
+     * Configuration values (site title, school name, logo URL, ...) are plain
+     * text: escape them before they are dropped into the page templates.
+     */
+    private static function escapeAll(array $values): array
+    {
+        return array_map(fn($value) => is_scalar($value) ? self::e($value) : '', array_values($values));
+    }
 
-// Your Markdown input
-            $markdown = $value;
-
-            /**
-             * The Regex Pattern:
-             * \[([^\]]+)\] -> Matches text inside square brackets (Capture Group 1)
-             * \(([^)]+)\)  -> Matches the URL inside parentheses (Capture Group 2)
-             */
-            $pattern = '/\[([^\]]+)\]\(([^)]+)\)/';
-
-            /**
-             * The Replacement Template:
-             * $2 corresponds to the URL (Group 2)
-             * $1 corresponds to the Link Text (Group 1)
-             */
-            $replacement = '<a href="$2">$1</a>';
-
-// Perform the replacement
-            $html_link = preg_replace($pattern, $replacement, $markdown);
-            $links[]=$html_link;
-// Result: <a href="https://www.sandiego.edu/">University of San Diego</a>
-
+    /**
+     * $url if it is safe to use as a link target (http, https, mailto or a
+     * relative path), otherwise null. Rejects javascript:, data: and the like.
+     */
+    private static function safeHref(string $url): ?string
+    {
+        $url = trim($url);
+        if ($url === '' || preg_match('/[\x00-\x1f\x7f]/', $url)) {
+            return null;
         }
+        if (preg_match('#^(https?|mailto):#i', $url)) {
+            return $url;
+        }
+        return preg_match('#^[a-z][a-z0-9+.-]*:#i', $url) ? null : $url;
+    }
+
+    /**
+     * Turn the footer's Markdown links ("[Text](https://example.edu)") into
+     * an HTML list. The text, the URL and anything around them are escaped,
+     * and a link whose target isn't a safe URL is shown as plain text.
+     */
+    private static function prepareResourceLinks($array) {
         $return='<ul class="site-footer__links">'."\n";
-        foreach ($links as $link) {
+        foreach ((array)$array as $value) {
+            $value = (string)$value;
+            $link = '';
+            $offset = 0;
+            preg_match_all('/\[([^\]]+)\]\(([^)]+)\)/', $value, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+            foreach ($matches as $match) {
+                $link .= self::e(substr($value, $offset, $match[0][1] - $offset));
+                $text = self::e($match[1][0]);
+                $href = self::safeHref($match[2][0]);
+                $link .= $href === null ? $text : '<a href="' . self::e($href) . '">' . $text . '</a>';
+                $offset = $match[0][1] + strlen($match[0][0]);
+            }
+            $link .= self::e(substr($value, $offset));
             $return .= "<li>$link</li>\n";
         }
         $return.="</ul>\n";
@@ -261,7 +399,7 @@ class helper
         $mynav=$nav->buildNestedNavigation();
         $finishedHeader = str_replace('NAVIGATION', $mynav, $finishedHeader);
         if (isset($ini['CSS']['override']) && !empty($ini['CSS']['override'])) {
-            $finishedHeader = str_replace('<OVERRIDECSS>', '<link rel="stylesheet" href="' . $ini['CSS']['override'] . '">', $finishedHeader);
+            $finishedHeader = str_replace('<OVERRIDECSS>', '<link rel="stylesheet" href="' . self::e($ini['CSS']['override']) . '">', $finishedHeader);
         } else {
             $finishedHeader = str_replace('<OVERRIDECSS>', '', $finishedHeader);
         }
@@ -443,13 +581,17 @@ class helper
         $dbh=dbModel::getInstance();
         $pages=new pages($dbh);
         $pages->fetchPage($id, doDisplay:false);
-        $title = htmlspecialchars($pages->getTitle())?? null;
-        $parentid = htmlspecialchars($pages->getParentid())?? null;
+        $title = htmlspecialchars((string)$pages->getTitle());
+        $parentid = htmlspecialchars((string)$pages->getParentid());
         $embed = $pages->getEmbed()?? null;
         $content = $pages->getContent()??null;
-        $active = htmlspecialchars($pages->getActive())?? null;
-        $secure = htmlspecialchars($pages->getSecure())?? null;
-        $is_default = $pages->getDefault()?? null;
+        // As 1/0 whatever the database returns (PostgreSQL gives true/false),
+        // so the form's Yes/No selects always show the stored value. Left as
+        // '' for false, neither option matched and the browser preselected
+        // "Active: Yes", which re-activated the page on the next save.
+        $active = self::flag($pages->getActive()) ? 1 : 0;
+        $secure = self::flag($pages->getSecure()) ? 1 : 0;
+        $is_default = self::flag($pages->getDefault()) ? 1 : 0;
         $button = 'Update Page';
         include 'views/addeditpage.php';
 
@@ -460,15 +602,20 @@ class helper
         $first = $user['first'] ?? '';
         $last = $user['last'] ?? '';
         $id = $user['id'] ?? '';
-        $url = self::$forgotPasswordLink . $token;
-        $url = 'https://'.$_SERVER['SERVER_NAME'] . $url;
+        $url = self::passwordResetUrl($token);
         //todo:  look at what is needed to make the headers non-static.
         $controller=new NSFsettingsController();
         $controller->readConfig();
         $ini=$controller->getSettings();
-        $fromemail=$ini['footer']['emailSender'];
-        $siteName=$ini['header']['siteTitle'];
-        $from = $siteName . ' ' . '<'.$fromemail.'>';
+        $fromemail=trim((string)($ini['footer']['emailSender'] ?? ''));
+        $siteName=(string)($ini['header']['siteTitle'] ?? '');
+        if (!filter_var($fromemail, FILTER_VALIDATE_EMAIL)) {
+            // "Site <>" is not a sender any mail server will accept.
+            throw new \RuntimeException('no sender address is configured. Set footer > emailSender under Configuration > edit (APP_EMAIL_SENDER in the container deployment).');
+        }
+        // The name goes in quotes: unquoted, a comma in the site title would
+        // split the From header into two (invalid) addresses.
+        $from = '"' . addcslashes(preg_replace('/[\r\n]+/', ' ', $siteName), '"\\') . '" <'.$fromemail.'>';
         $headers = [
             'From'     => $from,
             'X-Mailer' => 'PHP/' . phpversion()
@@ -493,7 +640,8 @@ Thank you.
 {$siteName} team
 EOL;
         }
-        mail($email, $subject, $message, $headers);
+        $send = self::$mailer ?? 'mail';
+        return (bool)$send($email, $subject, $message, $headers);
     }
 
     public static function updatePasswordform() {
@@ -505,11 +653,26 @@ EOL;
     }
 
     public static function displayPage($page) {
-        $content = $page['content'] ?? null;
-        $embed = $page['embed'] ?? null;
-        if ($page['secure'] && !(isset($_SESSION['id']))) {
+        $isAdmin = ($_SESSION['level'] ?? null) === 'admin';
+        $active = is_array($page) && self::flag($page['active'] ?? null);
+        // A page that is switched off (a draft, or one taken down) is only
+        // there for administrators. Everyone else gets the same answer as for
+        // a page that doesn't exist, so its ID gives nothing away.
+        if (!is_array($page) || (!$active && !$isAdmin)) {
+            if (!headers_sent()) {
+                http_response_code(404);
+            }
+            include 'views/notfound.php';
+            return;
+        }
+        if (!empty($page['secure']) && !(isset($_SESSION['id']))) {
             include 'views/noaccess.php';
             return;
+        }
+        $content = $page['content'] ?? null;
+        $embed = $page['embed'] ?? null;
+        if (!$active) {
+            echo '<p class="error">This page is not active. Only administrators can see it.</p>';
         }
         include 'views/displayPage.php';
     }

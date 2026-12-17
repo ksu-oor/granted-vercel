@@ -26,12 +26,17 @@ if (isset($_GET['return'])) {
     // Only same-site paths: "?return=https://evil.example" must not redirect off-site.
     $_SESSION['return'] = helper::safeLocalPath((string)$_GET['return']);
 }
-if (!empty($_POST) && $_POST['submit'] == 'Login' && isset($_POST['email'])) {
-    $email = filter_var(trim($_POST['email']), FILTER_SANITIZE_EMAIL);
-    $password = $_POST['password'];
+$action = is_string($_POST['submit'] ?? null) ? $_POST['submit'] : '';
+$postedEmail = is_string($_POST['email'] ?? null) ? $_POST['email'] : null;
+if ($action === 'Login' && $postedEmail !== null) {
+    $email = filter_var(trim($postedEmail), FILTER_SANITIZE_EMAIL);
+    $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
     $dbh=dbModel::getInstance();
     $user = new user($dbh);
-    if ($user->validateUser($email, $password)) {
+    // attemptLogin() counts failures per account and per client address and
+    // refuses further tries once either limit is reached.
+    $result = $user->attemptLogin($email, $password, helper::clientIp());
+    if ($result === user::LOGIN_OK) {
         $user->setSession();
 
         $logger->writeErrors();
@@ -44,21 +49,28 @@ if (!empty($_POST) && $_POST['submit'] == 'Login' && isset($_POST['email'])) {
             header("Location: ". WEB_PATH . "/");
             exit;
         }
+    } elseif ($result === user::LOGIN_THROTTLED) {
+        $minutes = max(1, (int)ceil($user->getRetryAfter() / 60));
+        http_response_code(429);
+        header('Retry-After: ' . $user->getRetryAfter());
+        echo "<p class='error'>Too many failed login attempts. Please wait about {$minutes} minute" . ($minutes === 1 ? '' : 's') . " and try again.</p>";
     } else {
         $logger->logErrorMessage("Login failed for email: $email");
         $logger->writeErrors();
         echo "<p class='error'>Invalid email or password. Please try again.</p>";
     }
-} else if (!empty($_POST) && $_POST['submit'] == 'Send Reset Link' && isset($_POST['email'])) {
-    $email = filter_var(trim($_POST['email']), FILTER_SANITIZE_EMAIL);
+} else if ($action === 'Send Reset Link' && $postedEmail !== null) {
+    $email = filter_var(trim($postedEmail), FILTER_SANITIZE_EMAIL);
     $dbh= dbModel::getInstance();
     $user = new user($dbh);
-    if ($user->sendPasswordResetLink($email)) {
-        echo "<p class='success'>A password reset link has been sent to your email if it exists in our system.</p>";
+    if ($user->requestPasswordReset($email, helper::clientIp())) {
+        // The same answer whether or not the address has an account.
+        echo "<p class='success'>If that email address has an account, a password reset link has been sent to it.</p>";
     } else {
-        $logger->logErrorMessage("Password reset requested for non-existent email: $email");
-        $logger->writeErrors();
-        echo "<p class='error'>If the email exists in our system, a password reset link has been sent.</p>";
+        $minutes = max(1, (int)ceil($user->getRetryAfter() / 60));
+        http_response_code(429);
+        header('Retry-After: ' . $user->getRetryAfter());
+        echo "<p class='error'>Too many password reset requests. Please wait about {$minutes} minute" . ($minutes === 1 ? '' : 's') . " and try again.</p>";
     }
 }
 ?>

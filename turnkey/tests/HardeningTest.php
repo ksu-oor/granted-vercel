@@ -35,10 +35,9 @@ class HardeningTest extends TestCase
     {
         $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
         $pdo->exec('CREATE TABLE password_resets (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, token TEXT, expires TEXT)');
-        // sqlite has no now(); register one that matches MySQL's format.
-        $pdo->sqliteCreateFunction('now', fn() => date('Y-m-d H:i:s'), 0);
+        // The table holds a hash of the token, never the token itself.
         $pdo->prepare('INSERT INTO password_resets (email, token, expires) VALUES (?, ?, ?)')
-            ->execute(['a@x.edu', 'tok123', date('Y-m-d H:i:s', time() + 3600)]);
+            ->execute(['a@x.edu', user::hashResetToken('tok123'), date('Y-m-d H:i:s', time() + 3600)]);
 
         $db = $this->createMock(dbModel::class);
         $db->method('getDB')->willReturn($pdo);

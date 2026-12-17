@@ -47,10 +47,11 @@
     </select><br>
 
     <label for="embed">Embed:</label><br>
-    <textarea id="embed" name="embed" rows="4" cols="50"><?php echo $embed; ?></textarea><br>
+    <?php /* Escaped so the stored HTML is shown as text to edit and can't end the textarea. */ ?>
+    <textarea id="embed" name="embed" rows="4" cols="50"><?php echo htmlspecialchars((string)$embed, ENT_QUOTES); ?></textarea><br>
 
     <label for="content">Content:</label><br>
-    <textarea id="content" name="content" rows="10" cols="50"><?php echo $content; ?></textarea><br>
+    <textarea id="content" name="content" rows="10" cols="50"><?php echo htmlspecialchars((string)$content, ENT_QUOTES); ?></textarea><br>
 
     <label for="is_default">Home page display:</label>
     <select name="is_default" id="is_default">

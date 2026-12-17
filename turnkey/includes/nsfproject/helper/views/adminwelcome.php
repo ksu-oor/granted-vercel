@@ -13,7 +13,7 @@
  * @link     https://github.sandiego.edu.com/
  **/
 ?>
-<h2>Welcome to the Administration system for <?php echo $ini['header']['siteTitle']?> </h2>
+<h2>Welcome to the Administration system for <?php echo \Nsfproject\helper\helper::e($ini['header']['siteTitle'] ?? '')?> </h2>
 <p>You can do several things here:</p>
 <ul>
     <li>Add, Edit, and Remove users</li>

@@ -28,8 +28,11 @@ if (file_exists(PROJECT_ROOT.'/setup.php')) {
 }
 
 $logger = logger::getInstance();
-if (isset($_GET['error'])) {
-    $logger->logUserMessage(htmlspecialchars($_GET['error']));
+// ?error= selects one of these notices; it is not shown as given, so a link
+// can't be crafted to put arbitrary text on the page.
+$notices = ['denied' => 'Access Denied to Administrative Area'];
+if (isset($_GET['error']) && is_string($_GET['error']) && isset($notices[$_GET['error']])) {
+    $logger->logUserMessage($notices[$_GET['error']]);
 }
 if (isset($error) && !empty($error)) {
     $logger->logErrorMessage("recording the settings error: $error");
@@ -43,6 +46,10 @@ if (isset($inifilelocation)) {
     $reader=new IniReader();
     $ini = $reader->readFile($inifilelocation);
     helper::setDatabaseConnect($ini);
+    // Refresh the logged-in user (if any) from the database before anything
+    // is rendered: a deleted account is logged out and a changed role or
+    // name applies to this request.
+    (new \Nsfproject\models\user(\Nsfproject\helper\dbModel::getInstance()))->syncSession();
     echo helper::getHeader($ini);
 }
 else {

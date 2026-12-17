@@ -19,6 +19,8 @@ class logger
 {
     private static ?\Nsfproject\helper\logger $instance = null;
     private array $messages = [];
+    /** Positions in $messages that hold trusted HTML rather than text. */
+    private array $htmlMessages = [];
     private array $errors = [];
     private array $success = [];
 
@@ -33,8 +35,16 @@ class logger
         return self::$instance;
     }
 
-    public function logUserMessage($message) {
+    /**
+     * Queue a message for the user. It is escaped when displayed; pass
+     * $trustedHtml = true only for fixed markup written in this codebase,
+     * never for anything containing request or database values.
+     */
+    public function logUserMessage($message, bool $trustedHtml = false) {
         $this->messages[] = $message;
+        if ($trustedHtml) {
+            $this->htmlMessages[array_key_last($this->messages)] = true;
+        }
     }
 
 //    public function logSuccessMessage($message) {
@@ -82,11 +92,12 @@ class logger
     public function displayUserMessage() {
         if (!empty($this->messages)) : ?>
             <ul class="error">
-                <?php foreach ($this->messages as $error): ?>
-                    <li><?php echo $error; ?></li>
+                <?php foreach ($this->messages as $index => $error): ?>
+                    <li><?php echo isset($this->htmlMessages[$index]) ? $error : htmlspecialchars((string)$error, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></li>
                 <?php endforeach; ?>
             </ul>
         <?php endif;
         $this->messages=[];
+        $this->htmlMessages=[];
     }
 }

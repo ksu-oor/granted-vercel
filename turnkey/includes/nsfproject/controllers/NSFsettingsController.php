@@ -21,6 +21,7 @@ use Matomo\Ini\IniWriter;
 use Matomo\Ini\IniReadingException;
 use Matomo\Ini\IniWritingException;
 use Exception;
+use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
 
 
@@ -50,6 +51,11 @@ class NSFsettingsController
         $reader = new IniReader();
         try {
             $this->settings = $reader->readFile($this->config);
+            // Installs from before the site address existed: show the field
+            // (empty) so it can be filled in on the configuration page.
+            if (!isset($this->settings['site']['baseUrl'])) {
+                $this->settings['site']['baseUrl'] = '';
+            }
         } catch (IniReadingException $e) {
             $logger = logger::getInstance();
             $logger->logErrorMessage('Failed to read configuration file: ' . $e->getMessage());
@@ -131,6 +137,13 @@ class NSFsettingsController
             $errors[] = 'Includes directory is required.';
         }
 
+        // Validate site section. Empty is allowed (password emails are then
+        // not sent); anything else must be a usable http(s) address.
+        $baseUrl = $_POST['site']['baseUrl'] ?? '';
+        if (!is_string($baseUrl) || (trim($baseUrl) !== '' && helper::normalizeBaseUrl($baseUrl) === null)) {
+            $errors[] = 'Site address (baseUrl) must look like https://research.example.edu.';
+        }
+
         // Log validation errors
         if (!empty($errors)) {
             foreach ($errors as $error) {
@@ -194,6 +207,12 @@ class NSFsettingsController
 
             // Update includesdir section
             $newSettings['includesdir']['includesdir'] = trim($_POST['includesdir']['includesdir'] ?? '');
+
+            // Update site section (stored as scheme://host[:port]). A form
+            // that doesn't carry the field leaves the stored address alone.
+            if (isset($_POST['site']['baseUrl']) && is_string($_POST['site']['baseUrl'])) {
+                $newSettings['site']['baseUrl'] = helper::normalizeBaseUrl($_POST['site']['baseUrl']) ?? '';
+            }
 
             // Update settings and write to file
             $this->settings = $newSettings;

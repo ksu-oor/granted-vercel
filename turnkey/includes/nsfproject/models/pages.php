@@ -23,6 +23,7 @@ use function PHPUnit\Framework\isNull;
 class pages
 {
     private $dbh;
+    private $id;
     private $title;
     private $parentid;
     private $active;

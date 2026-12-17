@@ -48,6 +48,17 @@ if (strlen($adminPasswordInput) < 12) {
     $adminInputValid = false;
 }
 
+// Links in password emails are built from this address, so it has to be a
+// real one. It is asked for here rather than read from each request.
+$autoloadForValidation = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
+if (is_file($autoloadForValidation)) {
+    require_once $autoloadForValidation;
+    if (\Nsfproject\helper\helper::normalizeBaseUrl((string)($_POST['baseUrl'] ?? '')) === null) {
+        $error .= '<p class="error">Please enter the site address, for example https://research.example.edu.</p>' . "\n";
+        $adminInputValid = false;
+    }
+}
+
 $dbconnection=false;
 if ($adminInputValid) {
     try {
@@ -82,11 +93,11 @@ if ($dbconnection) {
         // $iniwriter = \Matomo\Ini\IniWriter::class;
         $iniwriter = new \Matomo\Ini\IniWriter();
         // Never take the pepper from the request; prepareIniFile() generates one.
-        $ini = \Nsfproject\helper\helper::prepareIniFile(array_diff_key($_POST, ['pepper' => 1, 'legacyPepper' => 1]));
+        $ini = \Nsfproject\helper\helper::prepareIniFile(array_diff_key($_POST, ['pepper' => 1, 'legacyPepper' => 1, 'trustProxy' => 1]));
         $iniwriter->writeToFile($inifilelocation, $ini);
         \Nsfproject\helper\helper::loadSecurityConfig($ini);
     } catch (Exception $e) {
-        $error .= '<p class="error">Error writing conf.ini file: ' . $e->getMessage() . "</p>\n";
+        $error .= '<p class="error">Error writing conf.ini file: ' . htmlspecialchars($e->getMessage(), ENT_QUOTES) . "</p>\n";
         $foundError = true;
     }
 

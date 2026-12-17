@@ -109,17 +109,39 @@ This fork adds a container-based deployment path for the `turnkey` PHP app so it
 | Variable | Description |
 |---|---|
 | `APP_SITE_TITLE`, `APP_SCHOOL_NAME`, `APP_LOGO_URL` | Header branding. |
-| `APP_EMAIL_SENDER`, `APP_COPYRIGHT` | Footer settings. |
+| `APP_EMAIL_SENDER` | The address password reset and new-account emails are sent from. Needed for [sending email](#sending-email). |
+| `APP_COPYRIGHT` | Footer setting. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | The mail server those emails are sent through, see [Sending email](#sending-email). Without `SMTP_HOST` no email is sent. |
 | `APP_RESOURCE_LINKS` | Comma-separated Markdown links, e.g. `[KSU OoR](https://oor.kennesaw.edu/)`. |
+| `APP_BASE_URL` | Public address of the site, e.g. `https://research.example.edu`. Password reset and new-account emails link to it. Defaults to the project's production domain (Vercel's `VERCEL_PROJECT_PRODUCTION_URL`); set it if emails should link somewhere else. If neither is available, those emails are not sent. It is never taken from the incoming request. |
+| `APP_TRUST_PROXY` | Whether to read the visitor's address from `X-Forwarded-For`, for login rate limiting. The image sets this to `1` because Vercel's proxy overwrites that header with the real client address. Set it to `0` if you run the image where clients connect to it directly. |
 | `APP_CSS_OVERRIDE` | Web path to a custom CSS override file. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates the first admin account on boot if the database has no admin yet (password: at least 12 characters). Optional `ADMIN_FIRST` / `ADMIN_LAST` set the name. It never overwrites an existing admin. You can remove these once you've logged in. |
 | `APP_LEGACY_PEPPER` | Previous pepper, used only to migrate existing password hashes. A user's hash is upgraded to `APP_PEPPER` the next time they log in. For a database created before this release, set it to the value that used to be hardcoded in `turnkey/includes/nsfproject/helper/helper.php` (see git history). Remove it once everyone has logged in. |
 | `REDIS_URL` | If set, PHP sessions are stored in Redis instead of the container's local (ephemeral) disk. Recommended once this sees real traffic, since Vercel Functions can scale across multiple instances. |
 
+### Sending email
+<span id='sending-email'></span>
+
+The app emails a link when a user asks to reset their password and when an admin adds a user. The container has no mail server of its own, so it hands every message to an SMTP server you name. Any SMTP service works: a campus relay, Microsoft 365, Amazon SES, SendGrid, Resend and so on.
+
+| Variable | Description |
+|---|---|
+| `SMTP_HOST` | Host name of the SMTP server. Required; until it is set the container logs a warning at start and no email is sent. |
+| `APP_EMAIL_SENDER` | The address messages are sent from, e.g. `oor@example.edu`. Required. Most services only accept a sender they have verified. |
+| `SMTP_USER`, `SMTP_PASSWORD` | Login for the server. Leave both out for a relay that needs no login. |
+| `SMTP_PORT` | Defaults to `587` (`465` when `SMTP_TLS=tls`). |
+| `SMTP_TLS` | `starttls` (the default), `tls` for a port that is encrypted from the first byte (the default on port `465`), or `off`. `off` is only accepted without `SMTP_USER`, so a password is never sent unencrypted. |
+
+The server's certificate is checked against `SMTP_HOST`. Set `APP_BASE_URL` as well if the links in those emails should not point at the project's production domain.
+
+If a message can't be sent, the admin adding the user sees a notice, and the reason (wrong password, certificate problem, and so on) is in the container log on a line starting with `msmtp:`. A password reset request always gets the same answer in the browser, so check the log if someone reports a missing reset email.
+
 ### Deploying
 
-1. Create the database (see `create_herd_tbl_maria.sql` or `turnkey/includes/nsfproject/conf/tables_postgres.sql`) and set the environment variables above in the Vercel project settings.
+1. Create the database and set the environment variables above in the Vercel project settings. For PostgreSQL, load `turnkey/includes/nsfproject/conf/tables_postgres.sql` (for example `psql -h <DB_HOST> -U <DB_USER> -d <DB_NAME> -f turnkey/includes/nsfproject/conf/tables_postgres.sql`); for MySQL/MariaDB, load `turnkey/includes/nsfproject/conf/tables.sql`. Both create the app's tables with a few example pages. Loading either file again drops and recreates those tables. (`create_herd_tbl_maria.sql` is for the HERD data tables of step 2 above; the web app does not use it.) A database created from an older copy of those files has no `auth_attempts` table (used to limit login and password reset attempts, see `turnkey/README.md`); the app creates it on first use.
 2. `vercel deploy --prod` (or connect the GitHub repo in the Vercel dashboard for git-based deploys).
 3. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` for the first deploy, then log in with that account. There is no seeded default admin, and the interactive `setup*.php` wizard is removed from the container image.
+4. Set the `SMTP_*` variables and `APP_EMAIL_SENDER` (see [Sending email](#sending-email)) before adding users: a new user gets their password link by email.
 
 This path hasn't been exercised against a live Vercel + database deployment yet — validate it end-to-end before relying on it for anything production-facing.

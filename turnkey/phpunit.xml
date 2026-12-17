@@ -32,6 +32,13 @@
             <file>tests/PepperTest.php</file>
             <file>tests/CsrfTest.php</file>
             <file>tests/HardeningTest.php</file>
+            <file>tests/ThrottleTest.php</file>
+            <file>tests/ResetLinkTest.php</file>
+            <file>tests/SessionSyncTest.php</file>
+            <file>tests/PageVisibilityTest.php</file>
+            <file>tests/OutputEscapingTest.php</file>
+            <file>tests/DatabasePortabilityTest.php</file>
+            <file>tests/MailConfigTest.php</file>
         </testsuite>
     </testsuites>
     <coverage>
