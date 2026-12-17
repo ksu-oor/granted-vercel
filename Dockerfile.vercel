@@ -8,6 +8,12 @@ FROM dunglas/frankenphp:1-php8.4-alpine
 
 RUN install-php-extensions pdo_mysql pdo_pgsql pdo_sqlite redis opcache
 
+# Outgoing mail. The image has no mail server, so PHP's mail() hands each
+# message to msmtp, which relays it to the SMTP server set through the SMTP_*
+# environment variables (docker/mail-config.php writes /etc/msmtprc at start).
+RUN apk add --no-cache msmtp ca-certificates \
+    && printf 'sendmail_path = "/usr/bin/msmtp -t -i"\n' > /usr/local/etc/php/conf.d/zz-mail.ini
+
 WORKDIR /app
 
 COPY --from=dependencies /app/includes ./includes
@@ -18,11 +24,17 @@ COPY turnkey/html/nsfproject ./public/nsfproject
 RUN rm -f ./public/nsfproject/setup*.php
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY docker/generate-config.php ./generate-config.php
+COPY docker/mail-config.php ./mail-config.php
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 ENV PORT=80
+# This image runs behind Vercel's proxy, which overwrites X-Forwarded-For with
+# the visitor's address. Rate limiting reads it from there; without this every
+# visitor would appear to come from the proxy and share one limit. Set
+# APP_TRUST_PROXY=0 if you run the image somewhere clients connect directly.
+ENV APP_TRUST_PROXY=1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["frankenphp", "run", "--config", "/etc/caddy/Caddyfile"]

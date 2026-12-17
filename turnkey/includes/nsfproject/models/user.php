@@ -18,9 +18,18 @@ namespace Nsfproject\models;
 use Nsfproject\helper\dbModel;
 use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
+use Nsfproject\helper\throttle;
 
 class user
 {
+    /** Results of attemptLogin(). */
+    public const LOGIN_OK = 'ok';
+    public const LOGIN_INVALID = 'invalid';
+    public const LOGIN_THROTTLED = 'throttled';
+
+    /** Session keys that identify the logged-in user. */
+    private const SESSION_KEYS = ['id', 'email', 'first', 'last', 'level', 'auth'];
+
     private int $id;
     private string $email;
     private string $first;
@@ -28,11 +37,30 @@ class user
     private string $level;
     private dbModel $dbh;
     private string $passwordHash;
+    private ?throttle $limiter = null;
+    /** Seconds the caller was told to wait by the last throttled attempt. */
+    private int $retryAfter = 0;
 
 
     public function __construct(dbModel $dbh)
     {
         $this->dbh = $dbh;
+    }
+
+    private function limiter(): throttle
+    {
+        return $this->limiter ??= new throttle($this->dbh->getDB());
+    }
+
+    public function getRetryAfter(): int
+    {
+        return $this->retryAfter;
+    }
+
+    /** Printable form of a user-supplied value, safe to put in the error log. */
+    private static function forLog(string $value): string
+    {
+        return substr(preg_replace('/[^\x21-\x7e]/', '?', $value), 0, 100);
     }
 
     public function getId(): int
@@ -161,17 +189,30 @@ class user
     }
 
     /**
+     * Find a user by email address, ignoring letter case.
+     *
+     * MySQL compares the email column that way already; PostgreSQL and SQLite
+     * compare exactly, so "Ada@Example.edu" could not log in to (or reset the
+     * password of) an account stored as "ada@example.edu". If two accounts
+     * differ only by case, the one spelled exactly as given wins.
+     *
+     * @return array|false the users row
+     */
+    private function findByEmail(string $email)
+    {
+        $sql = "SELECT * FROM users WHERE LOWER(email)=LOWER(?) ORDER BY CASE WHEN email=? THEN 0 ELSE 1 END, id LIMIT 1";
+        $stmt = $this->dbh->getDB()->prepare($sql);
+        $stmt->execute([$email, $email]);
+        return $stmt->fetch();
+    }
+
+    /**
      * @param string $email
      * @param string $password
      * @return bool
      */
     public function validateUser(string $email, string $password):bool {
-        $sql = "SELECT * FROM users WHERE email=?";
-        $dbh = $this->dbh;
-        $stmt = $dbh->getDB()->prepare($sql);
-        $stmt->execute([$email]);
-        $user = $stmt->fetch();
-        $dbh = null;
+        $user = $this->findByEmail($email);
         if ($user && hash_equals(helper::LEAKED_DEFAULT_ADMIN_HASH, (string)$user['passwordhash'])) {
             $logger = logger::getInstance();
             $logger->logErrorMessage("Refused login for {$email}: account still uses the published default password. Create a new admin and delete this account.");
@@ -193,7 +234,8 @@ class user
                 // Migrate hashes made with the legacy pepper (or an old bcrypt
                 // cost) to the current pepper now that we know the password.
                 $rehash = $this->dbh->getDB()->prepare("UPDATE users SET passwordhash=? WHERE id=?");
-                $rehash->execute([helper::hashPassword($password), $user['id']]);
+                $user['passwordhash'] = helper::hashPassword($password);
+                $rehash->execute([$user['passwordhash'], $user['id']]);
             }
             if ($verified) {
                 $this->first=$user['first'];
@@ -201,32 +243,117 @@ class user
                 $this->level=$user['level'];
                 $this->email=$user['email'];
                 $this->id=$user['id'];
+                $this->passwordHash=(string)$user['passwordhash'];
                 return true;
             }
         }
         return false;
     }
 
+    /**
+     * validateUser() with brute-force protection, for the login form.
+     *
+     * Failed logins are counted per account and per client address (see
+     * throttle::LIMITS). Once either limit is reached, further attempts are
+     * refused without checking the password until the oldest failures age
+     * out; getRetryAfter() then says how long that is. Unknown addresses
+     * are counted the same way, so being throttled says nothing about
+     * whether an account exists.
+     *
+     * @return string one of the LOGIN_* constants
+     */
+    public function attemptLogin(string $email, string $password, string $ip): string
+    {
+        $limiter = $this->limiter();
+        $this->retryAfter = max($limiter->blockedFor('login_ip', $ip), $limiter->blockedFor('login_account', $email));
+        if ($this->retryAfter > 0) {
+            $logger = logger::getInstance();
+            $logger->logErrorMessage('Login refused (too many failed attempts) for ' . self::forLog($email) . ' from ' . self::forLog($ip));
+            $logger->writeErrors();
+            return self::LOGIN_THROTTLED;
+        }
+        if ($this->validateUser($email, $password)) {
+            $limiter->clear('login_account', $email);
+            return self::LOGIN_OK;
+        }
+        $limiter->record('login_ip', $ip);
+        $limiter->record('login_account', $email);
+        return self::LOGIN_INVALID;
+    }
+
+    /**
+     * Forget failed logins for $email, e.g. once its owner has proved who
+     * they are by completing a password reset.
+     */
+    public function clearLoginFailures(string $email): void
+    {
+        $this->limiter()->clear('login_account', $email);
+    }
+
+    /**
+     * Handle a "forgot password" request made from $ip.
+     *
+     * Returns false only when this client has asked too often (see
+     * getRetryAfter()). Otherwise it returns true whether or not the address
+     * has an account or an email actually went out, so the answer can't be
+     * used to find out which addresses are registered. Each account is also
+     * limited, so the form can't be used to flood someone's inbox.
+     */
+    public function requestPasswordReset(string $email, string $ip): bool
+    {
+        $limiter = $this->limiter();
+        $this->retryAfter = $limiter->blockedFor('reset_ip', $ip);
+        if ($this->retryAfter > 0) {
+            return false;
+        }
+        $limiter->record('reset_ip', $ip);
+        if ($limiter->blockedFor('reset_account', $email) > 0) {
+            $logger = logger::getInstance();
+            $logger->logErrorMessage('Password reset email not sent (too many requests) for ' . self::forLog($email));
+            $logger->writeErrors();
+            return true;
+        }
+        $limiter->record('reset_account', $email);
+        $this->sendPasswordResetLink($email);
+        return true;
+    }
+
     public function sendPasswordResetLink($email,$newUser=false) {
         $problem=false;
-        $dbh = $this->dbh;
-        $sql = "SELECT * FROM users WHERE email=?";
-        $dbh = $this->dbh;
-        $stmt = $dbh->getDB()->prepare($sql);
-        $stmt->execute([$email]);
-        $user = $stmt->fetch();
-        $dbh = null;
+        if (helper::baseUrl() === null) {
+            // Checked before the account lookup, so the outcome is the same
+            // whether or not the address is registered.
+            $logger = logger::getInstance();
+            $logger->logErrorMessage('Password email not sent: the site address is not configured. Set [site] baseUrl in conf.ini or the APP_BASE_URL environment variable.');
+            $logger->logUserMessage('No email was sent because the site address is not configured. Set it under Configuration > edit > site > baseUrl.');
+            $logger->writeErrors();
+            return false;
+        }
+        $user = $this->findByEmail((string)$email);
         if ($user) {
+            // From here on use the address as the account has it, not as it
+            // was typed: updatePassword() later matches on it exactly.
+            $email = $user['email'];
             $token = bin2hex(random_bytes(16));
             $expires = date('Y-m-d H:i:s', time() + 3600);
             try {
                 // Only the newest link is valid: drop any earlier tokens for this user.
                 $this->consumeResetTokens($email);
-                $sql = "INSERT INTO password_resets (email, token, expires) VALUES (?, ?, ?)";
                 $dbh = $this->dbh;
+                $dbh->getDB()->prepare("DELETE FROM password_resets WHERE expires < ?")->execute([date('Y-m-d H:i:s')]);
+                // The token itself only ever exists in the email. The table
+                // gets a hash of it, so reading the table isn't enough to
+                // reset anyone's password.
+                $sql = "INSERT INTO password_resets (email, token, expires) VALUES (?, ?, ?)";
                 $stmt = $dbh->getDB()->prepare($sql);
-                $stmt->execute([$email, $token, $expires]);
-                helper::sendPasswordResetEmail($user, $token,$newUser);
+                $stmt->execute([$email, self::hashResetToken($token), $expires]);
+                if (!helper::sendPasswordResetEmail($user, $token,$newUser)) {
+                    $logger = logger::getInstance();
+                    $logger->logErrorMessage('The mail server did not accept the password email for ' . self::forLog((string)$email));
+                    $logger->logUserMessage('The password email could not be sent. Please check the mail configuration of the server.');
+                    $logger->writeErrors();
+                    return false;
+                }
             } catch (\PDOException $e) {
                 $logger = logger::getInstance();
                 $logger->logErrorMessage("Database error sending password reset link: " . $e->getMessage());
@@ -280,20 +407,53 @@ class user
         $stmt->execute([$email]);
     }
 
+    /**
+     * What is stored in password_resets.token for an emailed token: a SHA-256
+     * of it, cut to 50 hex characters (200 bits) to fit the CHAR(50) column.
+     */
+    public static function hashResetToken(string $token): string
+    {
+        return substr(hash('sha256', $token), 0, 50);
+    }
+
     public function checkToken($token) {
         if (!is_string($token) || $token === '') {
             return false;
         }
         $dbh = $this->dbh;
-        $sql = "SELECT * FROM password_resets WHERE token=? and expires >= now()";
+        // "expires" was written from PHP's clock, so compare against PHP's
+        // clock too rather than the database's now(), which may be in a
+        // different time zone.
+        $sql = "SELECT * FROM password_resets WHERE token=? and expires >= ?";
         $stmt = $dbh->getDB()->prepare($sql);
-        $stmt->execute([$token]);
+        $stmt->execute([self::hashResetToken($token), date('Y-m-d H:i:s')]);
         $user = $stmt->fetch();
         $dbh = null;
         if ($user) {
             return $user['email'];
         }
         return false;
+    }
+
+    /**
+     * checkToken() for a reset link opened from $ip. Clients that keep
+     * opening invalid links are cut off, so tokens can't be guessed in bulk.
+     *
+     * @return string|false|null the account's email, false if the link is not
+     *         valid, or null if this client has to wait (see getRetryAfter())
+     */
+    public function checkTokenFrom($token, string $ip)
+    {
+        $limiter = $this->limiter();
+        $this->retryAfter = $limiter->blockedFor('reset_token_ip', $ip);
+        if ($this->retryAfter > 0) {
+            return null;
+        }
+        $email = $this->checkToken($token);
+        if ($email === false) {
+            $limiter->record('reset_token_ip', $ip);
+        }
+        return $email;
     }
 
     public function setSession() {
@@ -307,7 +467,71 @@ class user
         $_SESSION['last'] = $this->getLast();
         $_SESSION['level'] = $this->getLevel();
         $_SESSION['id'] = $this->getId();
+        if (isset($this->passwordHash)) {
+            $_SESSION['auth'] = self::credentialStamp($this->passwordHash);
+        } else {
+            unset($_SESSION['auth']);
+        }
         //error_log('Session has been set to the above');
+    }
+
+    /**
+     * Value kept in the session to tie it to the password it was opened with.
+     */
+    private static function credentialStamp(?string $passwordHash): string
+    {
+        return hash('sha256', 'session|' . (string)$passwordHash);
+    }
+
+    /**
+     * Re-check the logged-in user against the database. Run on every request.
+     *
+     * The session only remembers who logged in; what they may do is read
+     * fresh each time. A user who has been deleted, or whose password has
+     * changed since this session was opened, is logged out, and a change of
+     * role, name or email takes effect on their next request.
+     *
+     * @return bool true if a valid login remains
+     */
+    public function syncSession(): bool
+    {
+        if (!isset($_SESSION['id'])) {
+            self::clearSession();
+            return false;
+        }
+        try {
+            $stmt = $this->dbh->getDB()->prepare("SELECT id, email, first, last, level, passwordhash FROM users WHERE id=?");
+            $stmt->execute([$_SESSION['id']]);
+            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        } catch (\PDOException $e) {
+            // Can't confirm the account: treat the session as not logged in.
+            $logger = logger::getInstance();
+            $logger->logErrorMessage('Database error re-checking the logged-in user: ' . $e->getMessage());
+            $logger->writeErrors();
+            $row = false;
+        }
+        $stamp = $row ? self::credentialStamp($row['passwordhash']) : '';
+        if (!$row || (isset($_SESSION['auth']) && !hash_equals($stamp, (string)$_SESSION['auth']))) {
+            self::clearSession();
+            return false;
+        }
+        // A session opened before this check existed adopts the current stamp.
+        $_SESSION['auth'] = $stamp;
+        $_SESSION['email'] = $row['email'];
+        $_SESSION['first'] = $row['first'];
+        $_SESSION['last'] = $row['last'];
+        $_SESSION['level'] = $row['level'];
+        return true;
+    }
+
+    /**
+     * Log the current session out, keeping unrelated data such as the CSRF token.
+     */
+    public static function clearSession(): void
+    {
+        foreach (self::SESSION_KEYS as $key) {
+            unset($_SESSION[$key]);
+        }
     }
 
     public function fetchUsers() {

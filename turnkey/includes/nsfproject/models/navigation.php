@@ -16,6 +16,7 @@
 namespace Nsfproject\models;
 
 use Nsfproject\helper\dbModel;
+use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
 
 class navigation
@@ -39,7 +40,10 @@ class navigation
         $sql="SELECT * FROM {$this->table} WHERE active='1'";
         $end=" ORDER BY id ASC";
         if (!$secure) {
-             $sql.=" AND secure=".navigation::INACTIVE_STATUS;
+             // Quoted, like active='1' above: PostgreSQL has no "boolean = integer"
+             // comparison, so a bare 0 made this query fail there and the
+             // menu came out empty for visitors who aren't logged in.
+             $sql.=" AND secure='".navigation::INACTIVE_STATUS."'";
         }
         $sql .= $end;
        // error_log($sql);
@@ -80,16 +84,18 @@ class navigation
             $childPages = array_filter($pages, function($page) use ($parent) {
                 return $page['parentid'] == $parent['id'];
             });
-            if ($parent['is_default']===0) {
-                $url = $this->buildURL($parent);
-                $nav .= "<li><a href=\"" . WEB_PATH . "$manage/{$url}\">{$parent['title']}</a>";
+            if (!helper::flag($parent['is_default'] ?? null)) {
+                $url = helper::e($this->buildURL($parent));
+                $title = helper::e($parent['title']);
+                $nav .= "<li><a href=\"" . WEB_PATH . "$manage/{$url}\">{$title}</a>";
             }
          //   error_log(var_export($childPages, true));
             if (!empty($childPages)) {
                 $nav .= '<ul>';
                 foreach ($childPages as $child) {
-                    $url = $this->buildURL($child);
-                    $nav .= "<li><a href=\"". WEB_PATH. "$manage/{$url}\">{$child['title']}</a></li>";
+                    $url = helper::e($this->buildURL($child));
+                    $title = helper::e($child['title']);
+                    $nav .= "<li><a href=\"". WEB_PATH. "$manage/{$url}\">{$title}</a></li>";
                 }
                 $nav .= '</ul>';
             }

@@ -30,8 +30,14 @@ if (isset($_GET['token'])) {
     $token = $_GET['token'];
     $dbh = dbModel::getInstance();
     $user = new user($dbh);
-    $email = $user->checkToken($token);
-    if ($email !== false) {
+    $email = $user->checkTokenFrom($token, helper::clientIp());
+    if ($email === null) {
+        http_response_code(429);
+        header('Retry-After: ' . $user->getRetryAfter());
+        $logger = logger::getInstance();
+        $logger->logUserMessage('Too many invalid password links were opened from your network. Please wait a few minutes and try again.');
+        $logger->displayUserMessage();
+    } elseif ($email !== false) {
         // Keep the token itself (not just the email) so updatePassword.php can
         // re-check it is still valid and then consume it.
         $_SESSION['reset_token'] = $token;

@@ -48,7 +48,9 @@ if (empty($_GET) && empty($_POST)) {
                     if (user::validateaddedituserform()) {
                            $user=new user($db);
                            $user->useradd();
-                           $user->sendPasswordResetLink($_POST['email'],newUser:'true');
+                           if (!$user->sendPasswordResetLink($_POST['email'],newUser:'true')) {
+                               $logger->displayUserMessage();
+                           }
 
                     }
                 } else {

@@ -51,6 +51,18 @@ CREATE TABLE `password_resets` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+-- Failed logins and password-reset requests, for rate limiting. `subject` is a
+-- SHA-256 of the email address or client IP; `attempted_at` is a unix time.
+DROP TABLE IF EXISTS `auth_attempts`;
+CREATE TABLE `auth_attempts` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `action` varchar(32) NOT NULL,
+  `subject` varchar(64) NOT NULL,
+  `attempted_at` bigint(20) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `auth_attempts_lookup` (`action`,`subject`,`attempted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 DROP TABLE IF EXISTS `users`;
 CREATE TABLE `users` (
   `id` int(11) NOT NULL AUTO_INCREMENT,

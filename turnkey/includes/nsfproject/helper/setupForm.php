@@ -23,13 +23,15 @@ class setupForm
         'schoolName'=>'School Name',
         'resourceLink'=>'Resource Link',
         'override'=>'CSS Override file name',
-        'includesdir'=>'Includes Directory'
+        'includesdir'=>'Includes Directory',
+        'baseUrl'=>'Site Address'
     );
     var $header;
     var $footer;
     var $database;
     var $CSS;
     var $includesdir;
+    var $site;
 /* setupform works with the Ini file, example output from readini:
 array ( 'header' =>
             array ( 'siteTitle' => 'NSF Project Dashboard',
@@ -56,6 +58,10 @@ array ( 'header' =>
             $this->footer = $array['footer'];
             $this->database = $array['database'];
             $this->CSS = $array['CSS'];
+            $this->site = ['baseUrl' => (string)($array['site']['baseUrl'] ?? '')];
+            if ($this->site['baseUrl'] === '') {
+                $this->site['baseUrl'] = self::currentOrigin();
+            }
             if (!empty($array['includesdir']['includesdir'])) {
                 $this->includesdir = $array['includesdir'];
             } else {
@@ -80,7 +86,23 @@ array ( 'header' =>
         return true;
     }
     
+    /**
+     * Address the installer is using right now, offered as the default for
+     * the Site Address field. It is only a suggestion taken from the request:
+     * the installer sees it, can change it, and what they submit is what gets
+     * saved. Nothing after setup reads the address from a request.
+     */
+    private static function currentOrigin(): string
+    {
+        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+        $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+        return $host === '' ? '' : (string)helper::normalizeBaseUrl(($https ? 'https://' : 'http://') . $host);
+    }
+
     private function labelInput($displaykey, $formvalue, $key,$required=true) {
+        // Values can come back from a failed submission, so they are escaped.
+        $formvalue = htmlspecialchars((string)$formvalue, ENT_QUOTES);
         $return = "<div class='labelInput'>";
         $return .="<label for='{$key}'>{$displaykey}</label>\r\n";
         $return .="<input type='text' name='{$key}' value='{$formvalue}' ".($required?"required":"")."/>\r\n";
@@ -90,6 +112,7 @@ array ( 'header' =>
 
     private function labelTextArea($formkey, $formvalue)
     {
+        $formvalue = htmlspecialchars((string)$formvalue, ENT_QUOTES);
         $return = "<div class= 'labelInput'>";
         $return .="<label for='{$formkey}'>{$formkey}</label>\r\n";
         $return .="<textarea id='{$formkey}'  name='{$formkey}'>{$formvalue}</textarea>\r\n";
@@ -135,6 +158,13 @@ array ( 'header' =>
             $formkey=$this->translate[$key]??$key;
             $formvalue=$value;
             $this->form .= $this->labelInput($formkey, $formvalue,$key);
+        }
+        $this->form .="</fieldset>\r\n";
+        $this->form .='<fieldset><legend>Site Address</legend>' . "\r\n";
+        foreach ($this->site as $key => $value) {
+            $formkey=$this->translate[$key]??$key;
+            $this->form .= $this->labelInput($formkey, $value,$key);
+            $this->form .= "<p>The public address people use to reach this site, for example https://research.example.edu. Password reset and new-account emails link to it.</p>\r\n";
         }
         $this->form .="</fieldset>\r\n";
         $this->form .='<fieldset><legend>CSS Override File</legend>' . "\r\n";

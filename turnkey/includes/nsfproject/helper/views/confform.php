@@ -31,6 +31,11 @@
             <p>This should be the webpath to where you have placed your CSS override file.  For example, if you have placed your CSS override file in the css directory of this project, you would enter '/nsfproject/assets/nsfproject/css/yourfilename.css'.</p>
             <?php
         }
+        if ($key ==='site') {
+            ?>
+            <p>The public address of this site, for example https://research.example.edu. Password reset and new-account emails link to it, and are not sent while it is empty.</p>
+            <?php
+        }
         foreach($value as $k => $v) {
             if (is_array($v)) {
                 // Handle resourceLinks array

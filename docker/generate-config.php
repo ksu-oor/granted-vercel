@@ -10,13 +10,7 @@
  */
 
 require '/app/includes/nsfproject/vendor/autoload.php';
-
-// helper::$forgotPasswordLink is initialized from WEB_PATH at class-load
-// time; define it before the class is autoloaded below since this script
-// runs outside of any HTTP request context.
-if (!defined('WEB_PATH')) {
-    define('WEB_PATH', '');
-}
+require __DIR__ . '/mail-config.php';
 
 function envOrFail(string $name): string
 {
@@ -50,6 +44,12 @@ $formInput = [
     // setting APP_LEGACY_PEPPER to the old value invalidates every password.
     'pepper' => envOrFail('APP_PEPPER'),
     'legacyPepper' => getenv('APP_LEGACY_PEPPER') ?: '',
+    // Public address of the site, used for links in password emails. Vercel
+    // provides the project's production domain; APP_BASE_URL overrides it.
+    'baseUrl' => getenv('APP_BASE_URL')
+        ?: (getenv('VERCEL_PROJECT_PRODUCTION_URL') ? 'https://' . getenv('VERCEL_PROJECT_PRODUCTION_URL') : ''),
+    // Whether X-Forwarded-For comes from a proxy we trust (it does on Vercel).
+    'trustProxy' => filter_var(getenv('APP_TRUST_PROXY') ?: '0', FILTER_VALIDATE_BOOLEAN),
     // Unused by this script (we hardcode container paths below), but
     // required by helper::prepareIniFile()'s expected input shape.
     'includesdir' => '/app',
@@ -63,6 +63,10 @@ if (strlen($formInput['pepper']) < \Nsfproject\helper\helper::MIN_PEPPER_LENGTH)
 $ini = \Nsfproject\helper\helper::prepareIniFile($formInput);
 \Nsfproject\helper\helper::loadSecurityConfig($ini);
 
+if ($ini['site']['baseUrl'] === '') {
+    fwrite(STDERR, "Warning: no usable APP_BASE_URL (e.g. https://research.example.edu). Password reset and new-account emails will not be sent until it is set.\n");
+}
+
 $iniPath = '/app/includes/nsfproject/conf/conf.ini';
 $writer = new \Matomo\Ini\IniWriter();
 $writer->writeToFile($iniPath, $ini);
@@ -75,6 +79,30 @@ $settingsContents = "<?php \r\n"
 file_put_contents($settingsPath, $settingsContents);
 
 fwrite(STDOUT, "Wrote {$iniPath} and {$settingsPath}\n");
+
+// Outgoing mail (password reset and new-account emails). PHP's mail() is
+// pointed at msmtp in the image; this tells msmtp which SMTP server to use.
+$msmtpPath = '/etc/msmtprc';
+$mail = msmtpConfig(getenv());
+if ($mail['config'] !== null) {
+    // Holds the SMTP password: created empty and made readable by this user
+    // only before anything is written to it.
+    $written = @file_put_contents($msmtpPath, '') !== false
+        && @chmod($msmtpPath, 0600)
+        && @file_put_contents($msmtpPath, $mail['config']) !== false;
+    if ($written) {
+        fwrite(STDOUT, 'Wrote ' . $msmtpPath . ' (mail is relayed through ' . getenv('SMTP_HOST') . ")\n");
+    } else {
+        fwrite(STDERR, "Warning: could not write {$msmtpPath}, so password reset and new-account emails cannot be sent.\n");
+    }
+} else {
+    // Don't leave a config from an earlier start in place.
+    if (file_exists($msmtpPath)) {
+        unlink($msmtpPath);
+    }
+    fwrite(STDERR, 'Warning: outgoing mail is not configured, so password reset and new-account emails cannot be sent. '
+        . implode(' ', $mail['problems']) . " See \"Sending email\" in the README.\n");
+}
 
 // First-admin bootstrap. There is no seeded default admin; if ADMIN_EMAIL and
 // ADMIN_PASSWORD are set and the database has no usable admin yet, create

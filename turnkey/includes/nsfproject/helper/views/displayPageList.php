@@ -28,13 +28,13 @@
     foreach ($pages as $page) {
         ?>
         <tr>
-            <td><?php echo $page['id']?></td>
-            <td><?php echo $page['title'];?></td>
-            <td><?php echo ($page['active']===1?'Yes':'No');?></td>
-            <td><?php echo $page['secure']===1?'Yes':'No';?></td>
-            <td><?php echo $page['is_default']===1?'Yes':'No';?></td>
-            <td><?php echo $page['parentid']??'none'?></td>
-            <td><a href="<?php echo WEB_PATH; ?>/manage/pages/edit/<?php echo $page['id'];?>">Edit</a></td>
+            <td><?php echo (int)$page['id']?></td>
+            <td><?php echo \Nsfproject\helper\helper::e($page['title']);?></td>
+            <td><?php echo (\Nsfproject\helper\helper::flag($page['active'])?'Yes':'No');?></td>
+            <td><?php echo \Nsfproject\helper\helper::flag($page['secure'])?'Yes':'No';?></td>
+            <td><?php echo \Nsfproject\helper\helper::flag($page['is_default'])?'Yes':'No';?></td>
+            <td><?php echo isset($page['parentid']) ? (int)$page['parentid'] : 'none'?></td>
+            <td><a href="<?php echo WEB_PATH; ?>/manage/pages/edit/<?php echo (int)$page['id'];?>">Edit</a></td>
         </tr>
     <?php
     }

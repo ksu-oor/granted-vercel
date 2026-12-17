@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS adminpages CASCADE;
 DROP TABLE IF EXISTS pages CASCADE;
 DROP TABLE IF EXISTS password_resets CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
+DROP TABLE IF EXISTS auth_attempts CASCADE;
 
 -- Admin pages table
 CREATE TABLE adminpages (
@@ -37,6 +38,16 @@ CREATE TABLE password_resets (
     expires TIMESTAMP
 );
 
+-- Failed logins and password-reset requests, for rate limiting. "subject" is a
+-- SHA-256 of the email address or client IP; "attempted_at" is a unix time.
+CREATE TABLE auth_attempts (
+    id BIGSERIAL PRIMARY KEY,
+    action VARCHAR(32) NOT NULL,
+    subject VARCHAR(64) NOT NULL,
+    attempted_at BIGINT NOT NULL
+);
+CREATE INDEX auth_attempts_lookup ON auth_attempts (action, subject, attempted_at);
+
 -- Users table
 CREATE TABLE users (
     id SERIAL PRIMARY KEY,
@@ -55,9 +66,9 @@ INSERT INTO adminpages (id, title, parentid, url, active, is_default) VALUES
 (9, 'add', 8, 'pages/add', true, false),
 (10, 'view', 4, 'user', true, false),
 (11, 'view', 8, 'pages', true, false),
-(12, 'Configuration', NULL, 'conf', 1, 0),
-(13, 'view', 12, 'conf', 1, 0),
-(14, 'edit', 12, 'conf/edit', 1, 0);
+(12, 'Configuration', NULL, 'conf', true, false),
+(13, 'view', 12, 'conf', true, false),
+(14, 'edit', 12, 'conf/edit', true, false);
 
 -- Insert sample pages with specific IDs
 INSERT INTO pages (id, title, parentid, embed, content, active, secure, is_default) VALUES
@@ -67,6 +78,12 @@ INSERT INTO pages (id, title, parentid, embed, content, active, secure, is_defau
 <p>&nbsp;</p>', true, true, false),
 (19, 'test page', 14, '', '<h2>Test page no embed.</h2>
 <p>use this page for other things such as an about page, or a listing of participants.&nbsp;</p>', true, false, false);
+
+-- The rows above were inserted with explicit ids, which does not move the id
+-- sequences. Advance them past the seeded rows; otherwise pages added later
+-- are numbered from 1 and fail with a duplicate key once they reach id 14.
+SELECT setval(pg_get_serial_sequence('adminpages', 'id'), (SELECT MAX(id) FROM adminpages));
+SELECT setval(pg_get_serial_sequence('pages', 'id'), (SELECT MAX(id) FROM pages));
 
 -- No default user is seeded. The first admin account is created by the setup
 -- wizard or, on container deployments, from ADMIN_EMAIL/ADMIN_PASSWORD.

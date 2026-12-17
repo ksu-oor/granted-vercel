@@ -64,6 +64,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $success = true;
         if ($user->updatePassword($resetEmail, $password)) {
             $user->consumeResetTokens($resetEmail);
+            // The owner has proved who they are through the emailed link, so
+            // failed logins counted against the account no longer apply.
+            $user->clearLoginFailures($resetEmail);
             unset($_SESSION['reset_token'], $_SESSION['reset_email']);
             if ($user->validateUser($resetEmail, $password)) {
                 $user->setSession();
