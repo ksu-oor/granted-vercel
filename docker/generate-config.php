@@ -11,6 +11,7 @@
 
 require '/app/includes/nsfproject/vendor/autoload.php';
 require __DIR__ . '/mail-config.php';
+require __DIR__ . '/proxy-config.php';
 
 function envOrFail(string $name): string
 {
@@ -26,6 +27,10 @@ $resourceLinks = array_values(array_filter(array_map(
     'trim',
     explode(',', getenv('APP_RESOURCE_LINKS') ?: '')
 )));
+
+// Whether X-Forwarded-For comes from a proxy we trust. Off unless
+// APP_TRUST_PROXY says otherwise or this is Vercel; see docker/proxy-config.php.
+$proxy = proxyTrust(getenv());
 
 $formInput = [
     'siteTitle' => getenv('APP_SITE_TITLE') ?: 'NSF HERD Dashboard',
@@ -48,8 +53,7 @@ $formInput = [
     // provides the project's production domain; APP_BASE_URL overrides it.
     'baseUrl' => getenv('APP_BASE_URL')
         ?: (getenv('VERCEL_PROJECT_PRODUCTION_URL') ? 'https://' . getenv('VERCEL_PROJECT_PRODUCTION_URL') : ''),
-    // Whether X-Forwarded-For comes from a proxy we trust (it does on Vercel).
-    'trustProxy' => filter_var(getenv('APP_TRUST_PROXY') ?: '0', FILTER_VALIDATE_BOOLEAN),
+    'trustProxy' => $proxy['trust'],
     // Unused by this script (we hardcode container paths below), but
     // required by helper::prepareIniFile()'s expected input shape.
     'includesdir' => '/app',
@@ -72,13 +76,13 @@ $writer = new \Matomo\Ini\IniWriter();
 $writer->writeToFile($iniPath, $ini);
 
 $settingsPath = '/app/public/nsfproject/assets/nsfproject/settings/settings.php';
-$settingsContents = "<?php \r\n"
-    . "require_once '/app/includes/nsfproject/vendor/autoload.php';\r\n"
-    . "\$inifilelocation='{$iniPath}';\r\n";
-
-file_put_contents($settingsPath, $settingsContents);
+file_put_contents($settingsPath, \Nsfproject\helper\helper::settingsFileContents(
+    '/app/includes/nsfproject/vendor/autoload.php',
+    $iniPath
+));
 
 fwrite(STDOUT, "Wrote {$iniPath} and {$settingsPath}\n");
+fwrite(STDOUT, $proxy['reason'] . "\n");
 
 // Outgoing mail (password reset and new-account emails). PHP's mail() is
 // pointed at msmtp in the image; this tells msmtp which SMTP server to use.

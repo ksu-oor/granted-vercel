@@ -172,7 +172,18 @@ class helper
             }
         }
         $remote = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-        return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : 'unknown';
+        if (!filter_var($remote, FILTER_VALIDATE_IP)) {
+            return 'unknown';
+        }
+        if (!self::$trustProxy && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])
+            && !filter_var($remote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            // A forwarded address arriving from a private or loopback peer
+            // usually means a proxy is in front that nobody declared. Every
+            // visitor then counts as that one peer and shares its limits.
+            error_log('Rate limiting: this request came through a proxy at ' . $remote
+                . ', but the proxy is not trusted, so all visitors are counted as one address. If that proxy sets X-Forwarded-For itself, set APP_TRUST_PROXY=1 (or trustProxy = 1 under [security] in conf.ini).');
+        }
+        return $remote;
     }
 
     /**
@@ -207,6 +218,33 @@ class helper
             );
         }
         return self::$pepper;
+    }
+
+    /**
+     * A secret key for one named purpose, derived from the pepper.
+     *
+     * Lets other features sign things (see deviceCookie) without using the
+     * pepper itself as their key or needing a second secret to configure.
+     *
+     * @throws \RuntimeException if no pepper is configured
+     */
+    public static function deriveKey(string $purpose): string
+    {
+        return hash_hmac('sha256', 'nsfproject|' . $purpose, self::requirePepper());
+    }
+
+    /**
+     * Contents of assets/nsfproject/settings/settings.php, the file that
+     * tells every request where the autoloader and conf.ini are.
+     *
+     * The paths are written with var_export(), so whatever characters they
+     * contain they stay string values and can't add code to the file.
+     */
+    public static function settingsFileContents(string $autoload, string $iniPath): string
+    {
+        return "<?php \r\n"
+            . 'require_once ' . var_export($autoload, true) . ";\r\n"
+            . '$inifilelocation=' . var_export($iniPath, true) . ";\r\n";
     }
 
     public static function hashPassword(string $password): string

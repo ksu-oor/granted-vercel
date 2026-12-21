@@ -18,6 +18,7 @@ use Matomo\Ini\IniReader;
 use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
 use Nsfproject\helper\dbModel;
+use Nsfproject\helper\throttleUnavailable;
 use Nsfproject\models\user;
 /*
 Step 1:  check if user is in DB.
@@ -30,8 +31,20 @@ if (isset($_GET['token'])) {
     $token = $_GET['token'];
     $dbh = dbModel::getInstance();
     $user = new user($dbh);
-    $email = $user->checkTokenFrom($token, helper::clientIp());
-    if ($email === null) {
+    $unavailable = false;
+    try {
+        $email = $user->checkTokenFrom($token, helper::clientIp());
+    } catch (throttleUnavailable $e) {
+        // The attempt couldn't be counted (already logged), so the link is
+        // not checked: otherwise links could be guessed without limit.
+        $unavailable = true;
+    }
+    if ($unavailable) {
+        http_response_code(503);
+        $logger = logger::getInstance();
+        $logger->logUserMessage("Password links can't be checked right now. Please try again in a few minutes; if this continues, contact the site administrator.");
+        $logger->displayUserMessage();
+    } elseif ($email === null) {
         http_response_code(429);
         header('Retry-After: ' . $user->getRetryAfter());
         $logger = logger::getInstance();

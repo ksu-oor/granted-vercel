@@ -18,6 +18,9 @@ use Matomo\Ini\IniReader;
 use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
 use Nsfproject\helper\dbModel;
+use Nsfproject\helper\deviceCookie;
+use Nsfproject\helper\throttle;
+use Nsfproject\helper\throttleUnavailable;
 use Nsfproject\models\user;
 
 $logger = logger::getInstance();
@@ -33,11 +36,20 @@ if ($action === 'Login' && $postedEmail !== null) {
     $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
     $dbh=dbModel::getInstance();
     $user = new user($dbh);
-    // attemptLogin() counts failures per account and per client address and
-    // refuses further tries once either limit is reached.
-    $result = $user->attemptLogin($email, $password, helper::clientIp());
+    // attemptLogin() counts failures and refuses further tries once a limit
+    // is reached. A browser that has logged in to the account before sends a
+    // device cookie and is counted separately, so it can't be locked out by
+    // other people's failures.
+    try {
+        $result = $user->attemptLogin($email, $password, helper::clientIp(), deviceCookie::fromRequest());
+    } catch (throttleUnavailable $e) {
+        // The attempt couldn't be counted (already logged). Refuse it:
+        // otherwise passwords could be guessed without limit.
+        $result = null;
+    }
     if ($result === user::LOGIN_OK) {
         $user->setSession();
+        deviceCookie::issue($user->getId());
 
         $logger->writeErrors();
         if (isset($_SESSION['return'])) {
@@ -53,7 +65,10 @@ if ($action === 'Login' && $postedEmail !== null) {
         $minutes = max(1, (int)ceil($user->getRetryAfter() / 60));
         http_response_code(429);
         header('Retry-After: ' . $user->getRetryAfter());
-        echo "<p class='error'>Too many failed login attempts. Please wait about {$minutes} minute" . ($minutes === 1 ? '' : 's') . " and try again.</p>";
+        echo "<p class='error'>Too many failed login attempts. Please wait about {$minutes} minute" . ($minutes === 1 ? '' : 's') . " and try again, or use Forgot Password to set a new password now.</p>";
+    } elseif ($result === null) {
+        http_response_code(503);
+        echo "<p class='error'>Sign-in is temporarily unavailable. Please try again in a few minutes; if this continues, contact the site administrator.</p>";
     } else {
         $logger->logErrorMessage("Login failed for email: $email");
         $logger->writeErrors();
@@ -63,9 +78,18 @@ if ($action === 'Login' && $postedEmail !== null) {
     $email = filter_var(trim($postedEmail), FILTER_SANITIZE_EMAIL);
     $dbh= dbModel::getInstance();
     $user = new user($dbh);
-    if ($user->requestPasswordReset($email, helper::clientIp())) {
-        // The same answer whether or not the address has an account.
-        echo "<p class='success'>If that email address has an account, a password reset link has been sent to it.</p>";
+    try {
+        $accepted = $user->requestPasswordReset($email, helper::clientIp());
+    } catch (throttleUnavailable $e) {
+        $accepted = null;
+    }
+    if ($accepted === true) {
+        // The same answer whether or not the address has an account, and
+        // whether or not an email went out just now.
+        echo "<p class='success'>If that email address has an account, a password reset link has been sent to it. Links are sent at most once every " . (int)(throttle::LIMITS['reset_account'][1] / 60) . " minutes; if you asked recently, use the newest email.</p>";
+    } elseif ($accepted === null) {
+        http_response_code(503);
+        echo "<p class='error'>Password reset is temporarily unavailable. Please try again in a few minutes; if this continues, contact the site administrator.</p>";
     } else {
         $minutes = max(1, (int)ceil($user->getRetryAfter() / 60));
         http_response_code(429);

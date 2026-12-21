@@ -97,4 +97,84 @@ class HardeningTest extends TestCase
             $this->assertStringNotContainsString('Pepper-Should-Not-Show', $html, $view);
         }
     }
+
+    /**
+     * settings.php is PHP that every request runs, and the setup wizard
+     * fills it in from a form field. Whatever that field holds, the file
+     * must stay two string assignments and nothing else.
+     */
+    public function testSettingsFileCannotBeGivenCode(): void
+    {
+        $paths = [
+            "/var/www",
+            "x'.system('id').'",
+            "x'; echo 'injected'; //",
+            "it's \"quoted\" \\ and \$variable {\$braces}",
+            "ends with a backslash\\",
+            "line\nbreak ?> <?php echo 1;",
+        ];
+        $significant = function (string $php): array {
+            $tokens = [];
+            foreach (token_get_all($php) as $token) {
+                if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_OPEN_TAG], true)) {
+                    continue;
+                }
+                $tokens[] = $token;
+            }
+            return $tokens;
+        };
+        foreach ($paths as $path) {
+            $contents = helper::settingsFileContents("$path/autoload.php", "$path/conf.ini");
+            $this->assertStringStartsWith('<?php', $contents);
+            $tokens = $significant($contents);
+            $shape = array_map(fn($token) => is_array($token) ? token_name($token[0]) : $token, $tokens);
+            $this->assertSame(
+                ['T_REQUIRE_ONCE', 'T_CONSTANT_ENCAPSED_STRING', ';', 'T_VARIABLE', '=', 'T_CONSTANT_ENCAPSED_STRING', ';'],
+                $shape,
+                var_export($path, true)
+            );
+            $this->assertSame('$inifilelocation', $tokens[3][1]);
+            // Each literal is exactly the path that went in. Evaluating one
+            // string literal can't run anything else.
+            $this->assertSame("$path/autoload.php", eval('return ' . $tokens[1][1] . ';'));
+            $this->assertSame("$path/conf.ini", eval('return ' . $tokens[5][1] . ';'));
+        }
+    }
+
+    public function testSetupWizardOnlyWritesSettingsForARealIncludesDirectory(): void
+    {
+        $root = dirname(__DIR__) . '/html/nsfproject';
+        $setup3 = file_get_contents("$root/setup3.php");
+        $check = strpos($setup3, '!is_file($autoloaddir)');
+        $load = strpos($setup3, 'require_once $autoloaddir');
+        $write = strpos($setup3, 'file_put_contents(');
+        $this->assertNotFalse($check, 'the path from the form is checked');
+        $this->assertGreaterThan($check, $load, 'nothing is loaded from it before the check');
+        $this->assertGreaterThan($check, $write, 'nothing is written before the check');
+        $this->assertStringContainsString('helper::settingsFileContents($autoloaddir, $inifilelocation)', $setup3);
+        $this->assertStringNotContainsString("require_once '{\$autoloaddir}'", $setup3, 'the path is no longer pasted between quotes');
+        $this->assertSame(1, substr_count($setup3, 'file_put_contents('));
+
+        $setup2 = file_get_contents("$root/setup2.php");
+        $this->assertGreaterThan(strpos($setup2, 'is_file($autoloaddir)'), strpos($setup2, 'require_once $autoloaddir'));
+
+        // The container writes the same file the same way.
+        $boot = dirname(__DIR__, 2) . '/docker/generate-config.php';
+        if (is_file($boot)) {
+            $this->assertStringContainsString('helper::settingsFileContents(', file_get_contents($boot));
+        }
+    }
+
+    public function testContainerKeepsPhpErrorsOutOfThePage(): void
+    {
+        $file = dirname(__DIR__, 2) . '/Dockerfile.vercel';
+        if (!is_file($file)) {
+            $this->markTestSkipped('Dockerfile.vercel is not part of this copy of the project.');
+        }
+        $dockerfile = file_get_contents($file);
+        foreach (['display_errors = Off', 'display_startup_errors = Off', 'log_errors = On', 'expose_php = Off'] as $setting) {
+            $this->assertStringContainsString("'$setting'", $dockerfile);
+        }
+        $this->assertStringContainsString('/usr/local/etc/php/conf.d/zz-errors.ini', $dockerfile);
+    }
 }

@@ -70,6 +70,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             unset($_SESSION['reset_token'], $_SESSION['reset_email']);
             if ($user->validateUser($resetEmail, $password)) {
                 $user->setSession();
+                // Remember this browser for the account, so its later logins
+                // are not blocked by other people's failed attempts.
+                \Nsfproject\helper\deviceCookie::issue($user->getId());
             }
 
             $logger->displaySuccessMessage();
