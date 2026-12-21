@@ -16,6 +16,7 @@
 namespace Nsfproject\models;
 
 use Nsfproject\helper\dbModel;
+use Nsfproject\helper\deviceCookie;
 use Nsfproject\helper\helper;
 use Nsfproject\helper\logger;
 use Nsfproject\helper\throttle;
@@ -253,19 +254,39 @@ class user
     /**
      * validateUser() with brute-force protection, for the login form.
      *
-     * Failed logins are counted per account and per client address (see
-     * throttle::LIMITS). Once either limit is reached, further attempts are
-     * refused without checking the password until the oldest failures age
-     * out; getRetryAfter() then says how long that is. Unknown addresses
-     * are counted the same way, so being throttled says nothing about
-     * whether an account exists.
+     * Failed logins are counted (see throttle::LIMITS). Once a limit is
+     * reached, further attempts are refused without checking the password
+     * until the oldest failures age out; getRetryAfter() then says how long
+     * that is.
      *
+     * Which counters apply depends on the browser:
+     *  - one that has logged in to this account before, and so carries a
+     *    device cookie for it, is counted on its own. Failures by anyone
+     *    else, even from the same network address, don't block it;
+     *  - any other is counted per account and per client address. Unknown
+     *    email addresses are counted the same way, so being throttled says
+     *    nothing about whether an account exists.
+     *
+     * The attempt is counted before the password is checked and un-counted
+     * if the password is right, so an attempt that can't be counted is never
+     * made.
+     *
+     * @param string|null $deviceCookie value of the browser's device cookie
      * @return string one of the LOGIN_* constants
+     * @throws \Nsfproject\helper\throttleUnavailable if the attempt can't be
+     *         counted; the login must then be refused
      */
-    public function attemptLogin(string $email, string $password, string $ip): string
+    public function attemptLogin(string $email, string $password, string $ip, ?string $deviceCookie = null): string
     {
+        // Only to choose the counter. The password is checked further down.
+        $account = $this->findByEmail($email);
+        $nonce = $account ? deviceCookie::verify($deviceCookie, (int)$account['id']) : null;
+        $keys = $nonce !== null
+            ? [['login_device', $account['id'] . '|' . $nonce]]
+            : [['login_ip', $ip], ['login_account', $email]];
+
         $limiter = $this->limiter();
-        $this->retryAfter = max($limiter->blockedFor('login_ip', $ip), $limiter->blockedFor('login_account', $email));
+        [$this->retryAfter, $counted] = $limiter->hit($keys);
         if ($this->retryAfter > 0) {
             $logger = logger::getInstance();
             $logger->logErrorMessage('Login refused (too many failed attempts) for ' . self::forLog($email) . ' from ' . self::forLog($ip));
@@ -273,11 +294,12 @@ class user
             return self::LOGIN_THROTTLED;
         }
         if ($this->validateUser($email, $password)) {
-            $limiter->clear('login_account', $email);
+            $limiter->release($counted);
+            if ($nonce === null) {
+                $limiter->clear('login_account', $email);
+            }
             return self::LOGIN_OK;
         }
-        $limiter->record('login_ip', $ip);
-        $limiter->record('login_account', $email);
         return self::LOGIN_INVALID;
     }
 
@@ -296,25 +318,36 @@ class user
      * Returns false only when this client has asked too often (see
      * getRetryAfter()). Otherwise it returns true whether or not the address
      * has an account or an email actually went out, so the answer can't be
-     * used to find out which addresses are registered. Each account is also
-     * limited, so the form can't be used to flood someone's inbox.
+     * used to find out which addresses are registered.
+     *
+     * Each account gets at most one email per cooldown period (throttle rule
+     * reset_account), so the form can't be used to flood someone's inbox.
+     * A request inside the cooldown sends nothing, and that is safe for the
+     * owner whoever made the earlier request: the email it produced is still
+     * in their inbox and its link still works, because issuing a link does
+     * not cancel earlier ones.
+     *
+     * @throws \Nsfproject\helper\throttleUnavailable if the request can't be
+     *         counted; it must then be refused
      */
     public function requestPasswordReset(string $email, string $ip): bool
     {
         $limiter = $this->limiter();
-        $this->retryAfter = $limiter->blockedFor('reset_ip', $ip);
+        [$this->retryAfter] = $limiter->hit([['reset_ip', $ip]]);
         if ($this->retryAfter > 0) {
             return false;
         }
-        $limiter->record('reset_ip', $ip);
-        if ($limiter->blockedFor('reset_account', $email) > 0) {
+        [$cooldown, $counted] = $limiter->hit([['reset_account', $email]]);
+        if ($cooldown > 0) {
             $logger = logger::getInstance();
-            $logger->logErrorMessage('Password reset email not sent (too many requests) for ' . self::forLog($email));
+            $logger->logErrorMessage('Password reset email not sent (one was requested in the last few minutes) for ' . self::forLog($email));
             $logger->writeErrors();
             return true;
         }
-        $limiter->record('reset_account', $email);
-        $this->sendPasswordResetLink($email);
+        if (!$this->sendPasswordResetLink($email)) {
+            // Nothing left the server, so don't make the owner wait to retry.
+            $limiter->release($counted);
+        }
         return true;
     }
 
@@ -337,8 +370,10 @@ class user
             $token = bin2hex(random_bytes(16));
             $expires = date('Y-m-d H:i:s', time() + 3600);
             try {
-                // Only the newest link is valid: drop any earlier tokens for this user.
-                $this->consumeResetTokens($email);
+                // Earlier links for this user are left alone: if a new request
+                // cancelled them, anyone could keep invalidating the link the
+                // owner has just been sent. They expire after an hour, and all
+                // of them are consumed when a reset is completed.
                 $dbh = $this->dbh;
                 $dbh->getDB()->prepare("DELETE FROM password_resets WHERE expires < ?")->execute([date('Y-m-d H:i:s')]);
                 // The token itself only ever exists in the email. The table
@@ -441,17 +476,19 @@ class user
      *
      * @return string|false|null the account's email, false if the link is not
      *         valid, or null if this client has to wait (see getRetryAfter())
+     * @throws \Nsfproject\helper\throttleUnavailable if the attempt can't be
+     *         counted; the link must then not be checked
      */
     public function checkTokenFrom($token, string $ip)
     {
         $limiter = $this->limiter();
-        $this->retryAfter = $limiter->blockedFor('reset_token_ip', $ip);
+        [$this->retryAfter, $counted] = $limiter->hit([['reset_token_ip', $ip]]);
         if ($this->retryAfter > 0) {
             return null;
         }
         $email = $this->checkToken($token);
-        if ($email === false) {
-            $limiter->record('reset_token_ip', $ip);
+        if ($email !== false) {
+            $limiter->release($counted);
         }
         return $email;
     }

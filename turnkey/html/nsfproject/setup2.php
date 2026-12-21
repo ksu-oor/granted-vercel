@@ -22,11 +22,13 @@ if (file_exists(__DIR__ . '/assets/nsfproject/settings/settings.php')) {
 
 include 'assets/nsfproject/header/setup-header.php';
 
-$includesdir=rtrim((string)($_POST["includesdir"]??''),"/");
+$includesdir=is_string($_POST["includesdir"]??null) ? rtrim($_POST["includesdir"],"/") : '';
 $includesdirSafe=htmlspecialchars($includesdir, ENT_QUOTES);
 $autoloaddir=$includesdir . DIRECTORY_SEPARATOR . 'includes'.DIRECTORY_SEPARATOR.'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
 
-if (is_dir($includesdir . DIRECTORY_SEPARATOR . 'includes'.DIRECTORY_SEPARATOR.'nsfproject')) {
+// Only load the autoloader if it is really there, on this server's own disk
+// (realpath() fails for phar://, ftp:// and the like): the path comes from the form.
+if ($includesdir !== '' && strpos($includesdir, "\0") === false && realpath($includesdir) !== false && is_file($autoloaddir)) {
     require_once $autoloaddir;
 } else {
     ?>

@@ -33,6 +33,8 @@
             <file>tests/CsrfTest.php</file>
             <file>tests/HardeningTest.php</file>
             <file>tests/ThrottleTest.php</file>
+            <file>tests/DeviceCookieTest.php</file>
+            <file>tests/ProxyTrustTest.php</file>
             <file>tests/ResetLinkTest.php</file>
             <file>tests/SessionSyncTest.php</file>
             <file>tests/PageVisibilityTest.php</file>

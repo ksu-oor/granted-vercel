@@ -14,6 +14,18 @@ RUN install-php-extensions pdo_mysql pdo_pgsql pdo_sqlite redis opcache
 RUN apk add --no-cache msmtp ca-certificates \
     && printf 'sendmail_path = "/usr/bin/msmtp -t -i"\n' > /usr/local/etc/php/conf.d/zz-mail.ini
 
+# The base image ships no php.ini, and PHP's built-in defaults are the
+# development ones: errors are printed into the page and not logged. Send them
+# to the container log instead, where visitors can't read file paths, queries
+# or stack traces, and don't advertise the PHP version.
+RUN printf '%s\n' \
+        'display_errors = Off' \
+        'display_startup_errors = Off' \
+        'log_errors = On' \
+        'expose_php = Off' \
+        'zend.exception_ignore_args = On' \
+        > /usr/local/etc/php/conf.d/zz-errors.ini
+
 WORKDIR /app
 
 COPY --from=dependencies /app/includes ./includes
@@ -25,16 +37,18 @@ RUN rm -f ./public/nsfproject/setup*.php
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY docker/generate-config.php ./generate-config.php
 COPY docker/mail-config.php ./mail-config.php
+COPY docker/proxy-config.php ./proxy-config.php
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 ENV PORT=80
-# This image runs behind Vercel's proxy, which overwrites X-Forwarded-For with
-# the visitor's address. Rate limiting reads it from there; without this every
-# visitor would appear to come from the proxy and share one limit. Set
-# APP_TRUST_PROXY=0 if you run the image somewhere clients connect directly.
-ENV APP_TRUST_PROXY=1
+# APP_TRUST_PROXY is deliberately not set here. Login limits are counted per
+# visitor address, and the image only reads that address from X-Forwarded-For
+# when APP_TRUST_PROXY=1 is set or it finds itself on Vercel (VERCEL=1), whose
+# proxy overwrites the header. A default of 1 would let anyone who can reach
+# the container directly choose their own address and dodge the limits. See
+# docker/proxy-config.php; the container prints the mode it chose at start.
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["frankenphp", "run", "--config", "/etc/caddy/Caddyfile"]

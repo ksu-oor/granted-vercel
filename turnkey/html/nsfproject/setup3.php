@@ -31,8 +31,25 @@ $port = $_POST['port'];
 $dbname = $_POST['dbname'];
 $user = $_POST['user'];
 $password = $_POST['password'];
-$includesdir=($_POST["includesdir"]??null);
 $error = '';
+
+// The includes directory comes from the form, and its path is both loaded
+// (require_once below) and written into settings.php, a PHP file that every
+// later request runs. So it has to be a place where this app's autoloader
+// really is, on this server's own disk (realpath() fails for phar://, ftp://
+// and other stream addresses). Anything else stops here, before a file is
+// written. The path is then used as it was typed, not as realpath() resolved
+// it, so an install reached through a symlink keeps following that symlink.
+$includesdir = is_string($_POST['includesdir'] ?? null) ? $_POST['includesdir'] : '';
+$autoloaddir = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
+if ($includesdir === '' || strpos($includesdir, "\0") !== false || realpath($includesdir) === false || !is_file($autoloaddir)) {
+    include 'assets/nsfproject/header/setup-header.php';
+    echo "<h2>The includes directory could not be found.</h2>\n";
+    echo "<p class='error'>There is no <code>includes/nsfproject/vendor/autoload.php</code> under the path you gave. Please <a href='setup.php'>start setup again</a> and enter the absolute path of the folder that holds the <code>includes</code> directory.</p>\n";
+    include 'assets/nsfproject/footer/setup-footer.php';
+    exit;
+}
+require_once $autoloaddir;
 
 // Validate the first admin account up front, before anything is written:
 // once settings.php exists this wizard refuses to run again.
@@ -50,13 +67,9 @@ if (strlen($adminPasswordInput) < 12) {
 
 // Links in password emails are built from this address, so it has to be a
 // real one. It is asked for here rather than read from each request.
-$autoloadForValidation = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
-if (is_file($autoloadForValidation)) {
-    require_once $autoloadForValidation;
-    if (\Nsfproject\helper\helper::normalizeBaseUrl((string)($_POST['baseUrl'] ?? '')) === null) {
-        $error .= '<p class="error">Please enter the site address, for example https://research.example.edu.</p>' . "\n";
-        $adminInputValid = false;
-    }
+if (\Nsfproject\helper\helper::normalizeBaseUrl((string)($_POST['baseUrl'] ?? '')) === null) {
+    $error .= '<p class="error">Please enter the site address, for example https://research.example.edu.</p>' . "\n";
+    $adminInputValid = false;
 }
 
 $dbconnection=false;
@@ -71,13 +84,12 @@ if ($adminInputValid) {
     }
 }
 if ($dbconnection) {
-    $autoloaddir = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
-
     $inifilelocation = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'conf' . DIRECTORY_SEPARATOR . 'conf.ini';
     $sqlfileLocation = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'conf' . DIRECTORY_SEPARATOR . 'tables.sql';
 
-    $fileContents = "<?php \r\n require_once '{$autoloaddir}';\r\n";
-    $fileContents .= '$inifilelocation=' . "'" . $inifilelocation . "';\r\n";
+    // Written as quoted PHP strings by var_export(), so a quote in the path
+    // can't end the string and add code to the file.
+    $fileContents = \Nsfproject\helper\helper::settingsFileContents($autoloaddir, $inifilelocation);
     $foundError = false;
     $error = '';
 
@@ -149,10 +161,6 @@ if ($dbconnection) {
     }
 }
 use Nsfproject\helper\setupForm;
-$fallbackAutoload = $includesdir . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'nsfproject' . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
-if (is_file($fallbackAutoload)) {
-    require_once $fallbackAutoload;
-}
 $ini = \Nsfproject\helper\helper::prepareIniFile($_POST);
 include 'assets/nsfproject/header/setup-header.php';
 echo "<h2>Please correct the following errors:</h2>\n";

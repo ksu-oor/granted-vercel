@@ -52,24 +52,34 @@ Repeated failures are counted and refused for a while once a limit is reached:
 
 | What | Limit |
 |---|---|
-| Failed logins for one account | 5 in 15 minutes |
+| Failed logins for one account, from browsers that have not logged in to it before | 5 in 15 minutes |
+| Failed logins from one browser that has logged in to the account before | 5 in 15 minutes |
 | Failed logins from one client address | 20 in 15 minutes |
-| Password reset emails for one account | 3 per hour |
+| Password reset emails for one account | 1 every 15 minutes |
 | Password reset requests from one client address | 10 per hour |
 | Invalid reset links opened from one client address | 10 in 15 minutes |
 
 A blocked login is refused even with the right password, until the oldest failures are 15 minutes old. Completing a password reset lifts the block on that account. The limits are in `includes/nsfproject/helper/throttle.php`.
 
-The counts are kept in the `auth_attempts` table, which stores a hash of the email address or client address, not the value itself. Setup creates the table. On an install from before this feature it is created the first time it is needed; if your database user is not allowed to create tables, create it yourself from the `auth_attempts` definition in `includes/nsfproject/conf/tables.sql` (or `tables_postgres.sql`). If the table can't be used, logins still work but are not limited, and the reason is written to the PHP error log.
+**Remembered browsers.** Anyone who knows a user's email address can use up that account's failed logins. So that this does not keep the user out, a successful login (or a completed password reset) leaves a cookie named `nsf_device` in the browser for 180 days. A login from a browser that has this cookie for the account is counted separately: failed attempts by other people, even from the same network, do not block it. The cookie is not a login and the password is still required. Clearing cookies, using a private window or changing the pepper makes a browser unknown again.
 
-**Behind a reverse proxy or load balancer:** every visitor reaches PHP from the proxy's address, so they would all share one limit. If, and only if, your proxy sets the `X-Forwarded-For` header itself, tell the app to use it by adding `trustProxy = 1` to the `[security]` section of `conf.ini` (or setting `APP_TRUST_PROXY=1`). Leave it off when visitors connect to the web server directly: they could then send the header themselves and choose their own address.
+**Reset emails.** At most one reset email is sent per account every 15 minutes. A request inside that time gets the same answer on screen and sends nothing, because the earlier email is still in the user's inbox and its link still works: asking for a new link does not cancel earlier ones.
+
+What these limits do not prevent:
+- Someone who knows a user's address can still block logins to that account from browsers that have never logged in to it. The user is not affected in a remembered browser, and in any other browser Forgot Password gets them in.
+- Everyone behind one network address shares the per-address limits, so one person on a network can use them up for the others there. Remembered browsers are not affected when logging in.
+- Up to four reset emails an hour can be triggered for one account.
+
+The counts are kept in the `auth_attempts` table, which stores a hash of the email address, client address or browser cookie, not the value itself. Setup creates the table. On an install from before this feature it is created the first time it is needed; if your database user is not allowed to create tables, create it yourself from the `auth_attempts` definition in `includes/nsfproject/conf/tables.sql` (or `tables_postgres.sql`). **If the table can't be used, sign-in and password reset are refused** with a "temporarily unavailable" message, and the reason is written to the PHP error log. Attempts that can't be counted are not let through, since that would allow unlimited password guessing. People who are already logged in stay logged in.
+
+**Behind a reverse proxy or load balancer:** every visitor reaches PHP from the proxy's address, so they would all share one limit. If, and only if, your proxy sets the `X-Forwarded-For` header itself, tell the app to use it by adding `trustProxy = 1` to the `[security]` section of `conf.ini` (or setting `APP_TRUST_PROXY=1`). Leave it off when visitors connect to the web server directly: they could then send the header themselves and choose their own address. If forwarded requests arrive from a private address while this is off, the PHP error log says so.
 
 ## Users
 This project supports regular users and admin users.  Regular users can view pages that are set to secure.  Admin users can view all pages, and can also create, edit, and delete pages, as well as manage users.  It is recommended to create a new admin user and delete the default admin user for security reasons.
 ### Passsword reset link / Password set email 
 We utilize a token based system for password resets and password set emails.  When a user requests a password reset, they will be sent an email with a link to reset their password.  The link will contain a token that is valid for 1 hour.  If the token is expired, the user will need to request a new password reset email.  The same process is used for setting a password for a new user.  The user will be sent an email with a link to set their password, and the link will contain a token that is also valid for 1 hour.  If the token is expired, the user can get a new one with the forgot password link.
 
-A link works once, and requesting a new link cancels the previous one. Only a hash of the token is stored in the database, so the `password_resets` table can't be used to reset anyone's password. Changing a password logs out every other session of that user.
+A link works once. Requesting a new link does not cancel earlier ones, so nobody else can invalidate the link you were just sent by asking for another; completing a reset cancels every outstanding link for that account. Only a hash of the token is stored in the database, so the `password_resets` table can't be used to reset anyone's password. Changing a password logs out every other session of that user.
 
 ### Email addresses ignore letter case
 A user can type their email in any mix of upper and lower case when logging in or asking for a password reset; it is matched to the account either way, on every supported database.
